@@ -67,6 +67,92 @@ def test_alacritty_warns_about_local_colours():
     assert insertion.warnings == ["your [colors] section overrides hue's colours"]
 
 
+@pytest.mark.parametrize("quote", ['"""', "'''"])
+def test_alacritty_multiline_binding_text_is_not_a_general_table(quote):
+    _, hook = bundled("alacritty")
+    data = ('[keyboard]\nbindings = [{ key = "G", chars = ' + quote
+            + '\n[general]\n' + quote + ' }]\n').encode()
+    output, insertion = place(data, hook)
+    assert insertion.offset == 0
+    parsed = tomllib.loads(output.decode())
+    assert parsed["general"]["import"] == ["/theme.toml"]
+    assert parsed["keyboard"]["bindings"][0]["chars"] == "[general]\n"
+
+
+def test_alacritty_commented_general_table_does_not_change_placement():
+    _, hook = bundled("alacritty")
+    output, insertion = place(b'# [general]\n[window]\nopacity = 0.9\n', hook)
+    assert insertion.offset == 0
+    assert tomllib.loads(output.decode())["general"]["import"] == ["/theme.toml"]
+
+
+@pytest.mark.parametrize("quote", ['"""', "'''"])
+def test_alacritty_import_and_colours_inside_multiline_string_are_not_rules(quote):
+    _, hook = bundled("alacritty")
+    data = ('message = ' + quote + '\nimport = ["user.toml"]\n[general]\n'
+            + 'import = ["another.toml"]\n[colors.primary]\n' + quote + '\n').encode()
+    output, insertion = place(data, hook)
+    assert insertion.offset == 0
+    assert insertion.warnings == []
+    assert tomllib.loads(output.decode())["general"]["import"] == ["/theme.toml"]
+
+
+@pytest.mark.parametrize("value", [
+    '"conflict # [general]"',
+    "'conflict # [general]'",
+    r'"escaped \" conflict"',
+    r'"""escaped \""" conflict"""',
+    '""""conflict""""',
+    "''''conflict''''",
+])
+def test_toml_patterns_ignore_string_values_but_keep_real_headers(value):
+    hook = Hook("~/config.toml", "fallback", position="before_section",
+                place=[HookPlace(r"conflict", "wrong")], refuse_if=[r"conflict"],
+                warn_if=[HookWarning(r"conflict", "wrong")])
+    data = ('message = ' + value + '\n[real]\n').encode()
+    tomllib.loads(data.decode())
+    insertion = plan_insertion(data, hook, str)
+    assert insertion.offset == data.index(b'[real]')
+    assert insertion.line == "fallback"
+    assert insertion.warnings == []
+
+
+def test_toml_multiline_string_does_not_hide_a_later_real_general_table():
+    _, hook = bundled("alacritty")
+    data = b'message = """\n[general]\n"""\n[general]\nlive_config_reload = true\n'
+    output, insertion = place(data, hook)
+    assert insertion.offset == data.rindex(b'[general]') + len(b'[general]\n')
+    assert tomllib.loads(output.decode())["general"]["import"] == ["/theme.toml"]
+
+
+def test_toml_multiline_string_does_not_hide_a_later_import_conflict():
+    _, hook = bundled("alacritty")
+    data = b'message = """\n[general]\n"""\n[general]\nimport = ["user.toml"]\n'
+    with pytest.raises(HookConflict, match="conflict"):
+        place(data, hook)
+
+
+def test_toml_hue_marker_text_inside_string_is_preserved():
+    _, hook = bundled("alacritty")
+    data = b'message = """\n# >>> hue >>>\n[general]\n# <<< hue <<<\n"""\n'
+    insertion = plan_insertion(data, hook, lambda line: line.format(output="/theme.toml"))
+    assert insertion.offset == 0
+    assert insertion.line == 'general.import = ["/theme.toml"]'
+
+
+@pytest.mark.parametrize("ident", ["foot", "mako"])
+def test_ini_rule_patterns_ignore_hash_and_semicolon_comment_lines(ident):
+    _, hook = bundled(ident)
+    hook = replace(hook, refuse_if=[r"conflict"],
+                   place=[HookPlace(r"conflict", "wrong")],
+                   warn_if=[HookWarning(r"conflict", "wrong")])
+    data = b" # conflict [colors]\n  ; conflict [colors-light]\nfont=O'Reilly\n[real]\n"
+    insertion = plan_insertion(data, hook, str)
+    assert insertion.offset == data.index(b'[real]')
+    assert insertion.line == hook.line
+    assert insertion.warnings == []
+
+
 @pytest.mark.parametrize("data,offset", [
     (b'background-color=#112233\n[app-name=test]\ntext-color=#ffffff\n', 25),
     (b'background-color=#112233', 24),

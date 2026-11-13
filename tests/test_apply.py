@@ -642,3 +642,127 @@ def test_reapply_relocates_existing_hook_and_remains_idempotent(theme, plugin_fa
     assert applied.count(b"# >>> hue >>>") == 1
     engine.restore()
     assert target.read_bytes() == original + b"\n[general]\nlive_config_reload = true\n"
+
+
+@pytest.mark.parametrize("created", [False, True])
+@pytest.mark.parametrize("mutation", ["content", "symlink", "parent_symlink"])
+def test_pending_recovery_preserves_later_user_changes(theme, plugin_factory, fake_home, monkeypatch,
+                                                     created, mutation):
+    target = fake_home / "app" / "config"
+    target.parent.mkdir()
+    if not created:
+        target.write_bytes(b"original")
+    plugin = plugin_factory(hooks=[Hook(str(target), "include {output}")])
+    save = engine._json_write
+
+    def fail_state_save(path, value):
+        if path == paths.hooks_state_path():
+            raise OSError("injected hooks state failure")
+        save(path, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, "_json_write", fail_state_save)
+        with pytest.raises(OSError, match="injected"):
+            apply_plugin(theme, plugin)
+    applied = target.read_bytes()
+    output = plugin.output_path.read_bytes()
+    pending = paths.hooks_state_path().with_name("hooks.pending.json")
+    pending_bytes = pending.read_bytes()
+    unrelated = fake_home / "unrelated"
+    if mutation == "content":
+        target.write_bytes(applied + b"user setting\n")
+    elif mutation == "symlink":
+        unrelated.write_bytes(b"unrelated setting\n")
+        target.unlink()
+        target.symlink_to(unrelated)
+    else:
+        unrelated.mkdir()
+        (unrelated / "config").write_bytes(b"unrelated setting\n")
+        target.parent.rename(fake_home / "saved-app")
+        target.parent.symlink_to(unrelated, target_is_directory=True)
+    changed = target.read_bytes()
+    with pytest.raises(engine.ApplyAborted, match="recovery conflict"):
+        engine.restore()
+    assert target.read_bytes() == changed
+    assert plugin.output_path.read_bytes() == output
+    assert pending.read_bytes() == pending_bytes
+    if mutation == "symlink":
+        assert target.is_symlink()
+        assert unrelated.read_bytes() == b"unrelated setting\n"
+        target.unlink()
+        target.write_bytes(applied)
+    elif mutation == "parent_symlink":
+        assert target.parent.is_symlink()
+        assert (unrelated / "config").read_bytes() == b"unrelated setting\n"
+        target.parent.unlink()
+        (fake_home / "saved-app").rename(target.parent)
+    else:
+        target.write_bytes(applied)
+    engine.restore()
+    assert not pending.exists()
+    if created:
+        assert not target.exists()
+    else:
+        assert target.read_bytes() == b"original"
+
+
+def test_undo_render_failure_does_not_remove_introduced_plugins(theme, plugin_factory, fake_home,
+                                                              monkeypatch):
+    first, second = plugin_factory("first"), plugin_factory("second")
+    plugins = {p.id: p for p in (first, second)}
+    monkeypatch.setattr(engine, "configured_plugins", lambda cfg: plugins)
+    engine.apply(theme, only=[first.id], plugins=plugins, config=Config())
+    later = replace(theme, name="Later", colors={**theme.colors, "background": "#abcdef"})
+    engine.apply(later, only=[second.id], plugins=plugins, config=Config())
+    template = first.template_path.read_text()
+    first.template_path.write_text("{{ nonexistent }}")
+    before = {p: p.read_bytes() for p in fake_home.rglob("*") if p.is_file()}
+    before_paths = set(fake_home.rglob("*"))
+    with pytest.raises(engine.ApplyAborted, match="nonexistent"):
+        engine.undo()
+    assert {p: p.read_bytes() for p in fake_home.rglob("*") if p.is_file()} == before
+    assert set(fake_home.rglob("*")) == before_paths
+    assert set(engine._state()["plugins"]) == {first.id, second.id}
+    first.template_path.write_text(template)
+    engine.undo()
+    assert not second.output_path.exists()
+    assert not second.hook_target(second.hooks[0]).exists()
+
+
+@pytest.mark.parametrize("mode", ["include", "replace"])
+@pytest.mark.parametrize("created", [False, True])
+def test_interrupted_undo_recovers_plugin_removals(theme, plugin_factory, fake_home, monkeypatch,
+                                                mode, created):
+    target = fake_home / "second.conf"
+    if not created:
+        target.write_bytes(b"original")
+    first = plugin_factory("first")
+    second = plugin_factory("second", hooks=[Hook(str(target), "include {output}", mode=mode)])
+    plugins = {p.id: p for p in (first, second)}
+    monkeypatch.setattr(engine, "configured_plugins", lambda cfg: plugins)
+    engine.apply(theme, only=[first.id], plugins=plugins, config=Config())
+    engine.apply(replace(theme, name="Later"), only=[second.id], plugins=plugins, config=Config())
+    before = {p: p.read_bytes() for p in fake_home.rglob("*") if p.is_file()}
+    before_paths = set(fake_home.rglob("*"))
+    save = engine._json_write
+
+    def fail_state_save(path, value):
+        if path == paths.hooks_state_path():
+            raise OSError("injected hooks state failure")
+        save(path, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, "_json_write", fail_state_save)
+        with pytest.raises(OSError, match="injected"):
+            engine.undo()
+    pending = paths.hooks_state_path().with_name("hooks.pending.json")
+    assert pending.exists()
+    assert not second.output_path.exists()
+    # Recover without carrying out another operation after the rollback.
+    with pytest.raises(ValueError, match="unknown applied"):
+        engine.restore(["not-applied"])
+    assert not pending.exists()
+    assert {p: p.read_bytes() for p in fake_home.rglob("*") if p.is_file()} == before
+    assert set(fake_home.rglob("*")) == before_paths
+    assert target.is_symlink() == (mode == "replace")
+    assert set(engine._state()["plugins"]) == {first.id, second.id}
