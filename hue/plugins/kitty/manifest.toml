@@ -1,0 +1,22 @@
+id = "kitty"
+name = "kitty"
+tier = 1
+
+[detect]
+binaries = ["kitty"]
+configs = ["$XDG_CONFIG_HOME/kitty/kitty.conf"]
+
+[output]
+path = "$XDG_CONFIG_HOME/hue/out/kitty.conf"
+
+[hook]
+target = "$XDG_CONFIG_HOME/kitty/kitty.conf"
+line = "include {output}"
+position = "end"
+create_if_missing = true
+
+[reload]
+strategy = "signal"
+command = "pkill -USR1 -x kitty"
+process = "kitty"
+note = "Running windows recolour immediately."

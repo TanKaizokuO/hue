@@ -1,0 +1,22 @@
+@define-color hue_background #14161b;
+@define-color hue_surface #1d2027;
+@define-color hue_surface_alt #262a33;
+@define-color hue_foreground #e6e8ee;
+@define-color hue_muted #9aa0ad;
+@define-color hue_accent #6fa8ff;
+@define-color hue_accent_fg #0b1220;
+@define-color hue_border #3a3f4b;
+@define-color hue_error #ff7a7a;
+@define-color hue_warning #f5c56b;
+@define-color hue_success #7fd18b;
+
+window#waybar {
+    background: @hue_background;
+    color: @hue_foreground;
+}
+
+#workspaces button.focused,
+#workspaces button.active {
+    background: @hue_accent;
+    color: @hue_accent_fg;
+}

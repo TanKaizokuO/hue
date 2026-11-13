@@ -1,0 +1,24 @@
+id = "waybar"
+name = "Waybar"
+tier = 2
+
+[detect]
+binaries = ["waybar"]
+configs = ["$XDG_CONFIG_HOME/waybar/style.css"]
+
+[output]
+path = "$XDG_CONFIG_HOME/hue/out/waybar.css"
+
+[hook]
+target = "$XDG_CONFIG_HOME/waybar/style.css"
+line = '@import url("file://{output_abs}");'
+position = "start"
+create_if_missing = false
+comment = "/*"
+comment_end = "*/"
+
+[reload]
+strategy = "signal"
+command = "pkill -USR2 -x waybar"
+fallback = "pkill -x waybar; (swaymsg exec waybar || hyprctl dispatch exec waybar)"
+process = "waybar"

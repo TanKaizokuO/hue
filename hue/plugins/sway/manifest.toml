@@ -1,0 +1,21 @@
+id = "sway"
+name = "Sway"
+tier = 2
+
+[detect]
+binaries = ["sway"]
+configs = ["$XDG_CONFIG_HOME/sway/config"]
+
+[output]
+path = "$XDG_CONFIG_HOME/hue/out/sway.conf"
+
+[hook]
+target = "$XDG_CONFIG_HOME/sway/config"
+line = "include {output}"
+position = "end"
+create_if_missing = false
+
+[reload]
+strategy = "command"
+command = "swaymsg reload"
+process = "sway"

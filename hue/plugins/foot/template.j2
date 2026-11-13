@@ -1,0 +1,8 @@
+[colors]
+foreground={{ foreground | strip_hash }}
+background={{ background | strip_hash }}
+selection-foreground={{ accent_fg | strip_hash }}
+selection-background={{ accent | strip_hash }}
+{% for color in ansi[:8] %}regular{{ loop.index0 }}={{ color | strip_hash }}
+{% endfor %}{% for color in ansi[8:] %}bright{{ loop.index0 }}={{ color | strip_hash }}
+{% endfor %}

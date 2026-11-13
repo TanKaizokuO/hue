@@ -1,0 +1,27 @@
+$hue_background = rgb(14161b)
+$hue_surface = rgb(1d2027)
+$hue_surface_alt = rgb(262a33)
+$hue_foreground = rgb(e6e8ee)
+$hue_muted = rgb(9aa0ad)
+$hue_accent = rgb(6fa8ff)
+$hue_accent_fg = rgb(0b1220)
+$hue_border = rgb(3a3f4b)
+$hue_error = rgb(ff7a7a)
+$hue_warning = rgb(f5c56b)
+$hue_success = rgb(7fd18b)
+
+general {
+    col.active_border = $hue_accent
+    col.inactive_border = $hue_border
+}
+
+group {
+    col.border_active = $hue_accent
+    col.border_inactive = $hue_border
+    col.border_locked_active = $hue_warning
+    col.border_locked_inactive = $hue_muted
+}
+
+misc {
+    background_color = $hue_background
+}

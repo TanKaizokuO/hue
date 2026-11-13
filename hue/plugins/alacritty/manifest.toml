@@ -1,0 +1,21 @@
+id = "alacritty"
+name = "Alacritty"
+tier = 1
+warning = "The import conflicts if your config already has a [general] table with import."
+
+[detect]
+binaries = ["alacritty"]
+configs = ["$XDG_CONFIG_HOME/alacritty/alacritty.toml"]
+
+[output]
+path = "$XDG_CONFIG_HOME/hue/out/alacritty.toml"
+
+[hook]
+target = "$XDG_CONFIG_HOME/alacritty/alacritty.toml"
+line = 'general.import = ["{output}"]'
+position = "start"
+create_if_missing = true
+
+[reload]
+strategy = "none"
+note = "Alacritty reloads changes when live_config_reload is enabled."

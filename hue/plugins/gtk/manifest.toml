@@ -1,0 +1,30 @@
+id = "gtk"
+name = "GTK"
+tier = 1
+
+[detect]
+binaries = ["gtk4-demo", "gtk3-demo"]
+configs = ["$XDG_CONFIG_HOME/gtk-3.0/gtk.css", "$XDG_CONFIG_HOME/gtk-4.0/gtk.css", "$XDG_CONFIG_HOME/gtk-3.0/settings.ini", "$XDG_CONFIG_HOME/gtk-4.0/settings.ini"]
+
+[output]
+path = "$XDG_CONFIG_HOME/hue/out/gtk.css"
+
+[[hook]]
+target = "$XDG_CONFIG_HOME/gtk-3.0/gtk.css"
+line = '@import url("file://{output_abs}");'
+position = "start"
+create_if_missing = true
+comment = "/*"
+comment_end = "*/"
+
+[[hook]]
+target = "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
+line = '@import url("file://{output_abs}");'
+position = "start"
+create_if_missing = true
+comment = "/*"
+comment_end = "*/"
+
+[reload]
+strategy = "none"
+note = "Restart GTK apps; libadwaita takes accent and surfaces only."

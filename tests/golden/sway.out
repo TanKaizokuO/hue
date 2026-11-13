@@ -1,0 +1,19 @@
+set $hue_background #14161b
+set $hue_surface #1d2027
+set $hue_surface_alt #262a33
+set $hue_foreground #e6e8ee
+set $hue_muted #9aa0ad
+set $hue_accent #6fa8ff
+set $hue_accent_fg #0b1220
+set $hue_border #3a3f4b
+set $hue_error #ff7a7a
+set $hue_warning #f5c56b
+set $hue_success #7fd18b
+
+# class                 border           background       text             indicator        child_border
+client.focused          $hue_accent      $hue_accent      $hue_accent_fg   $hue_accent      $hue_accent
+client.focused_inactive $hue_border      $hue_surface     $hue_foreground  $hue_border      $hue_border
+client.unfocused        $hue_border      $hue_background  $hue_muted       $hue_border      $hue_border
+client.urgent           $hue_error       $hue_error       $hue_background  $hue_error       $hue_error
+client.placeholder      $hue_border      $hue_background  $hue_foreground  $hue_border      $hue_border
+client.background       $hue_background

@@ -1,0 +1,21 @@
+id = "hyprland"
+name = "Hyprland"
+tier = 2
+
+[detect]
+binaries = ["Hyprland", "hyprctl"]
+configs = ["$XDG_CONFIG_HOME/hypr/hyprland.conf"]
+
+[output]
+path = "$XDG_CONFIG_HOME/hue/out/hyprland.conf"
+
+[hook]
+target = "$XDG_CONFIG_HOME/hypr/hyprland.conf"
+line = "source = {output}"
+position = "end"
+create_if_missing = false
+
+[reload]
+strategy = "command"
+command = "hyprctl reload"
+process = "Hyprland"

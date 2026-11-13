@@ -1,0 +1,20 @@
+id = "foot"
+name = "foot"
+tier = 1
+
+[detect]
+binaries = ["foot"]
+configs = ["$XDG_CONFIG_HOME/foot/foot.ini"]
+
+[output]
+path = "$XDG_CONFIG_HOME/hue/out/foot.ini"
+
+[hook]
+target = "$XDG_CONFIG_HOME/foot/foot.ini"
+line = "include={output}"
+position = "start"
+create_if_missing = true
+
+[reload]
+strategy = "none"
+note = "Open new windows to see changes."

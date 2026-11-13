@@ -1,0 +1,15 @@
+foreground {{ foreground }}
+background {{ background }}
+selection_foreground {{ accent_fg }}
+selection_background {{ accent }}
+cursor {{ accent }}
+cursor_text_color {{ accent_fg }}
+url_color {{ accent }}
+active_border_color {{ accent }}
+inactive_border_color {{ border }}
+active_tab_foreground {{ accent_fg }}
+active_tab_background {{ accent }}
+inactive_tab_foreground {{ muted }}
+inactive_tab_background {{ surface }}
+{% for color in ansi %}color{{ loop.index0 }} {{ color }}
+{% endfor %}

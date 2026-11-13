@@ -1,0 +1,30 @@
+Source: hue-theme
+Section: utils
+Priority: optional
+Maintainer: TanKaizokuO <TanKaizokuO@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13),
+               dh-python,
+               pybuild-plugin-pyproject,
+               python3-all,
+               python3-setuptools,
+               python3-jinja2,
+               python3-pil
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+Homepage: https://github.com/TanKaizokuO/hue
+
+Package: hue-theme
+Architecture: all
+Depends: ${misc:Depends},
+         ${python3:Depends},
+         python3-jinja2,
+         python3-pil,
+         python3-gi,
+         gir1.2-gtk-4.0,
+         gir1.2-adw-1
+Description: apply wallpaper-derived colour themes to Linux applications
+ hue generates colour palettes from wallpapers, applies them to supported
+ applications, and can restore their original configuration.
+ .
+ When python3-materialyoucolor is absent, extraction falls back to Pillow
+ k-means.

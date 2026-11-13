@@ -1,0 +1,35 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Debian build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev debhelper dh-python pybuild-plugin-pyproject python3-all python3-setuptools python3-jinja2 python3-pil
+      - name: Build Debian package
+        run: dpkg-buildpackage -us -uc -b
+      - name: Install Python build frontend
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install build
+      - name: Build Python distributions
+        run: .venv/bin/python -m build
+      - name: Attach distributions to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ../*.deb
+            dist/*.tar.gz
+            dist/*.whl
+          fail_on_unmatched_files: true

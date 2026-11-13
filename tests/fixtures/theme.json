@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "name": "Dusk Harbor",
+  "mode": "dark",
+  "wallpaper": "/home/u/Pictures/harbor.jpg",
+  "colors": {
+    "background": "#14161b", "surface": "#1d2027", "surface_alt": "#262a33",
+    "foreground": "#e6e8ee", "muted": "#9aa0ad",
+    "accent": "#6fa8ff", "accent_fg": "#0b1220",
+    "border": "#3a3f4b", "error": "#ff7a7a", "warning": "#f5c56b", "success": "#7fd18b",
+    "ansi": ["#1d2027","#ff7a7a","#7fd18b","#f5c56b","#6fa8ff","#c792ea","#6fd6d6","#c9ccd4",
+             "#3a3f4b","#ff9a9a","#9fe3a9","#ffd98a","#93bfff","#dbb0f5","#93e6e6","#ffffff"]
+  }
+}

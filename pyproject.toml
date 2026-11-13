@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hue-theme"
+version = "0.1.0"
+description = "Turn a wallpaper into a colour theme and apply it to your Linux apps, with live reload and clean undo."
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
+requires-python = ">=3.11"
+dependencies = [
+    "jinja2>=3.1",
+    "pillow>=10",
+    "materialyoucolor>=2.0.9",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-cov>=5"]
+
+[project.scripts]
+hue = "hue.cli:main"
+
+[project.gui-scripts]
+hue-gui = "hue.gui:main"
+
+[tool.setuptools.packages.find]
+include = ["hue*"]
+
+[tool.setuptools.package-data]
+hue = ["plugins/*/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.coverage.run]
+source = ["hue"]
+omit = ["hue/gui/*"]

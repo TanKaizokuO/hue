@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=hue
+Comment=Apply wallpaper-derived colour themes
+Exec=hue-gui
+Icon=preferences-desktop-theme
+Categories=Settings;DesktopSettings;GTK;
+Terminal=false

@@ -1,0 +1,21 @@
+id = "mako"
+name = "mako"
+tier = 2
+
+[detect]
+binaries = ["mako", "makoctl"]
+configs = ["$XDG_CONFIG_HOME/mako/config"]
+
+[output]
+path = "$XDG_CONFIG_HOME/hue/out/mako.conf"
+
+[hook]
+target = "$XDG_CONFIG_HOME/mako/config"
+line = "include={output}"
+position = "start"
+create_if_missing = true
+
+[reload]
+strategy = "command"
+command = "makoctl reload"
+process = "mako"

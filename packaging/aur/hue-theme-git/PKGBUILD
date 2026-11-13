@@ -1,0 +1,31 @@
+# Maintainer: TanKaizokuO <TanKaizokuO@users.noreply.github.com>
+pkgname=hue-theme-git
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc='Apply wallpaper-derived colour themes to Linux applications (development version)'
+arch=('any')
+url='https://github.com/TanKaizokuO/hue'
+license=('GPL-3.0-or-later')
+depends=('python' 'python-jinja2' 'python-pillow' 'python-gobject' 'gtk4' 'libadwaita')
+optdepends=('python-materialyoucolor: Material colour extraction')
+makedepends=('git' 'python-build' 'python-installer' 'python-setuptools' 'python-wheel')
+provides=('hue-theme')
+conflicts=('hue-theme')
+source=('git+https://github.com/TanKaizokuO/hue.git')
+sha256sums=('SKIP')
+
+pkgver() {
+  cd hue
+  git describe --long --tags --match 'v[0-9]*' --always | sed 's/^v//; s/-/.r/; s/-/./g'
+}
+
+build() {
+  cd hue
+  python -m build --wheel --no-isolation
+}
+
+package() {
+  cd hue
+  python -m installer --destdir="$pkgdir" dist/*.whl
+  install -Dm644 packaging/hue.desktop "$pkgdir/usr/share/applications/hue.desktop"
+}

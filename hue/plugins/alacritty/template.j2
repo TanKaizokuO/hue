@@ -1,0 +1,18 @@
+[colors.primary]
+foreground = "{{ foreground }}"
+background = "{{ background }}"
+
+[colors.cursor]
+text = "{{ accent_fg }}"
+cursor = "{{ accent }}"
+
+[colors.selection]
+text = "{{ accent_fg }}"
+background = "{{ accent }}"
+
+[colors.normal]
+{% for name in ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'] %}{{ name }} = "{{ ansi[loop.index0] }}"
+{% endfor %}
+[colors.bright]
+{% for name in ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'] %}{{ name }} = "{{ ansi[loop.index0 + 8] }}"
+{% endfor %}

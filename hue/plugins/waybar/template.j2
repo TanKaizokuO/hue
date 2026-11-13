@@ -1,0 +1,12 @@
+{% for key in ['background', 'surface', 'surface_alt', 'foreground', 'muted', 'accent', 'accent_fg', 'border', 'error', 'warning', 'success'] %}@define-color hue_{{ key }} {{ colors[key] }};
+{% endfor %}
+window#waybar {
+    background: @hue_background;
+    color: @hue_foreground;
+}
+
+#workspaces button.focused,
+#workspaces button.active {
+    background: @hue_accent;
+    color: @hue_accent_fg;
+}

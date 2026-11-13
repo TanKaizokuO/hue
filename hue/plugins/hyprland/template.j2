@@ -1,0 +1,17 @@
+{% for key in ['background', 'surface', 'surface_alt', 'foreground', 'muted', 'accent', 'accent_fg', 'border', 'error', 'warning', 'success'] %}$hue_{{ key }} = rgb({{ colors[key] | strip_hash }})
+{% endfor %}
+general {
+    col.active_border = $hue_accent
+    col.inactive_border = $hue_border
+}
+
+group {
+    col.border_active = $hue_accent
+    col.border_inactive = $hue_border
+    col.border_locked_active = $hue_warning
+    col.border_locked_inactive = $hue_muted
+}
+
+misc {
+    background_color = $hue_background
+}
