@@ -20,8 +20,9 @@ Depends: ${misc:Depends},
          python3-jinja2,
          python3-pil,
          python3-gi,
-         gir1.2-gtk-4.0,
-         gir1.2-adw-1
+         python3-gi-cairo,
+         gir1.2-gtk-4.0 (>= 4.10),
+         gir1.2-adw-1 (>= 1.4)
 Description: apply wallpaper-derived colour themes to Linux applications
  hue generates colour palettes from wallpapers, applies them to supported
  applications, and can restore their original configuration.

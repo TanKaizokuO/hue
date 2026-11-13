@@ -2,11 +2,17 @@
 
 Only generated files are replaced wholesale. Include targets are edited as bytes,
 so their encoding, line endings, and user changes outside hue's block survive.
+
+A durable write-ahead snapshot rolls interrupted applies back before apply,
+restore, or undo. Journal snapshots retain each applied plugin's own theme.
+Include placement, conflicts and installed-version requirements are preflighted
+before first-touch backups or application writes, including in dry-run mode.
 """
 from __future__ import annotations
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import difflib
@@ -14,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import stat
 import subprocess
 import tempfile
@@ -22,6 +29,7 @@ from typing import Callable
 
 from hue.core import paths
 from hue.core.config import Config, enabled, load_config
+from hue.core.hooks import HookConflict, check_requirement, plan_insertion
 from hue.core.palette import Theme, save_theme
 from hue.core.plugins import Plugin, Reload, discover, is_detected
 from hue.core.render import RenderError, render
@@ -82,13 +90,18 @@ def _exists(path: Path) -> bool:
     return path.exists() or path.is_symlink()
 
 
-def _mkdir(parent: Path) -> list[str]:
+def _missing_dirs(parent: Path) -> list[str]:
     _safe(parent)
     missing = []
     current = parent
     while not current.exists():
         missing.append(str(current))
         current = current.parent
+    return missing
+
+
+def _mkdir(parent: Path) -> list[str]:
+    missing = _missing_dirs(parent)
     parent.mkdir(parents=True, exist_ok=True)
     return missing
 
@@ -126,6 +139,59 @@ def _state() -> dict:
     return json.loads(path.read_text())
 
 
+def _pending_path() -> Path:
+    return _managed(paths.hooks_state_path().with_name("hooks.pending.json"))
+
+
+def _snapshot(path: Path, *, managed: bool = False, follow: bool = True) -> dict:
+    """Keep transaction backups inline, independently of first-touch backups."""
+    path = _managed(path) if managed else _safe(path, follow=follow)
+    return {
+        "target": str(path), "managed": managed, "follow": follow,
+        "created": not _exists(path),
+        "original_link": os.readlink(path) if path.is_symlink() else None,
+        "content": _encode(path.read_bytes()) if path.exists() and not path.is_symlink() else None,
+        "permissions": stat.S_IMODE(path.stat().st_mode) if path.exists() else None,
+    }
+
+
+def _recover_pending(*, dry_run: bool = False) -> set[str]:
+    """Roll an interrupted apply back before using its hooks or journal."""
+    pending_path = _pending_path()
+    if not pending_path.exists():
+        return set()
+    if dry_run:
+        raise ApplyAborted("incomplete apply transaction; run apply or restore to recover it")
+    pending = json.loads(pending_path.read_text())
+    for record in pending["files"]:
+        target = Path(record["target"])
+        if record["managed"]:
+            _managed(target)
+        else:
+            _safe(target, follow=record["follow"])
+    for record in reversed(pending["files"]):
+        target = Path(record["target"])
+        if record["follow"] and not record["managed"]:
+            target = _safe(target.resolve())
+        if record["created"]:
+            target.unlink(missing_ok=True)
+        elif record["original_link"] is not None:
+            target.unlink(missing_ok=True)
+            _mkdir(target.parent)
+            target.symlink_to(record["original_link"])
+        else:
+            _write(target, _decode(record["content"]), record["permissions"])
+    for raw in sorted(set(pending["created_dirs"]), key=lambda p: len(Path(p).parts), reverse=True):
+        directory = _safe(Path(raw))
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+    _json_write(paths.hooks_state_path(), pending["previous_state"])
+    pending_path.unlink()
+    return set(pending["state"]["plugins"]) - pending["previous_state"]["plugins"].keys()
+
+
 def _encode(value: bytes) -> str:
     return base64.b64encode(value).decode("ascii")
 
@@ -151,6 +217,20 @@ def _block_span(data: bytes, begin: bytes, end: bytes) -> tuple[int, int] | None
     return starts[0], ends[0]
 
 
+def _remove_hook_block(data: bytes, span: tuple[int, int], record: dict) -> bytes:
+    """Remove a tracked block, retaining any ambiguously owned separator."""
+    start, finish = span
+    if record.get("separator"):
+        anchor = record.get("separator_anchor")
+        if anchor is None and record.get("backup"):
+            anchor = _encode(_managed(Path(record["backup"])).read_bytes())
+        # Only remove our newline when its original prefix is still
+        # immediately adjacent. A user's new line must remain intact.
+        if anchor and data[:start].endswith(_decode(anchor) + b"\n"):
+            start -= 1
+    return data[:start] + data[finish:]
+
+
 def _diff(path: Path, before: bytes, after: bytes) -> str:
     if before == after:
         return ""
@@ -161,12 +241,18 @@ def _diff(path: Path, before: bytes, after: bytes) -> str:
 
 
 def _default_runner(cmd: str, timeout: float) -> tuple[int, str]:
-    try:
-        result = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, timeout=timeout, text=True)
-        return result.returncode, result.stdout
-    except subprocess.TimeoutExpired:
-        return 124, "timeout"
+    with subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, start_new_session=True) as process:
+        try:
+            output, _ = process.communicate(timeout=timeout)
+            return process.returncode, output
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate()
+            return 124, "timeout"
 
 
 def reload_plugin(plugin: Plugin, runner: Runner | None = None) -> tuple[bool, str]:
@@ -218,7 +304,7 @@ def journal_entries() -> list[dict]:
 
 
 def _journal(theme: Theme, plugins: list[Plugin], files: list[str], hooks: list[str],
-             undo_target: int | None) -> None:
+             undo_target: int | None, plugin_themes: dict[str, dict]) -> None:
     entries = journal_entries()
     index = len(entries)
     previous = entries[-1].get("cursor", index - 1) if entries else None
@@ -227,6 +313,7 @@ def _journal(theme: Theme, plugins: list[Plugin], files: list[str], hooks: list[
         "theme": theme.slug, "theme_dict": theme.to_dict(),
         "plugins": [plugin.id for plugin in plugins],
         "files": files, "hooks_added": hooks,
+        "plugin_themes": plugin_themes,
         "action": "undo" if undo_target is not None else "apply",
         "previous": previous,
         "cursor": undo_target if undo_target is not None else index,
@@ -248,6 +335,7 @@ class _HookPlan:
     first_touch: bool
     link: bool = False
     changed: bool = False
+    warnings: tuple[str, ...] = ()
 
 
 def _plan_hook(plugin: Plugin, hook, records: dict, timestamp: str) -> _HookPlan | None:
@@ -277,26 +365,36 @@ def _plan_hook(plugin: Plugin, hook, records: dict, timestamp: str) -> _HookPlan
         changed = not target.is_symlink() or target.readlink() != desired
         return _HookPlan(target, before, b"", record, first_touch, link=True, changed=changed)
     begin, end = plugin.begin_marker(hook).encode(), plugin.end_marker(hook).encode()
-    block = begin + b"\n" + plugin.hook_line(hook).encode() + b"\n" + end + b"\n"
     span = _block_span(
         before, record.get("begin", begin.decode()).encode(),
         record.get("end", end.decode()).encode(),
     )
     if first_touch and span:
         raise ApplyAborted(f"untracked hue markers in {target}; refusing to adopt user content")
-    if span:
-        start, finish = span
-        after = before[:start] + block + before[finish:]
-        separator = record.get("separator", False)
-    elif hook.position == "start":
-        after = block + before
-        separator = False
+    cleaned = _remove_hook_block(before, span, record) if span else before
+    output = plugin.output_path
+    insertion = plan_insertion(
+        cleaned, hook,
+        lambda line: line.format(output=paths.contract(output), output_abs=str(output)),
+    )
+    block = begin + b"\n" + insertion.line.encode() + b"\n" + end + b"\n"
+    prefix = cleaned[:insertion.offset]
+    separator = bool(prefix and not prefix.endswith(b"\n"))
+    after = prefix + (b"\n" if separator else b"") + block + cleaned[insertion.offset:]
+    if separator:
+        record["separator_anchor"] = _encode(prefix)
     else:
-        separator = bool(before and not before.endswith(b"\n"))
-        after = before + (b"\n" if separator else b"") + block
+        record.pop("separator_anchor", None)
     record.update(begin=begin.decode(), end=end.decode(), block=_encode(block),
                   inserted=_encode((b"\n" if separator else b"") + block), separator=separator)
-    return _HookPlan(target, before, after, record, first_touch, changed=before != after)
+    return _HookPlan(target, before, after, record, first_touch, changed=before != after,
+                     warnings=tuple(insertion.warnings))
+
+
+def configured_plugins(cfg: Config) -> dict[str, Plugin]:
+    """Bundled, user and config.toml ``plugin_dirs`` plugins (later dirs win)."""
+    return discover([paths.bundled_plugins_dir(), paths.user_plugins_dir(),
+                     *(paths.expand(raw) for raw in cfg.plugin_dirs)])
 
 
 def apply(theme: Theme, only: list[str] | None = None, dry_run: bool = False,
@@ -306,14 +404,12 @@ def apply(theme: Theme, only: list[str] | None = None, dry_run: bool = False,
 
 
 def _apply(theme: Theme, only=None, dry_run=False, plugins=None, config=None,
-           runner=None, undo_target=None) -> ApplyResult:
+           runner=None, undo_target=None, theme_overrides=None) -> ApplyResult:
     ensure_safe()
+    _recover_pending(dry_run=dry_run)
     cfg = load_config() if config is None else config
     if plugins is None:
-        available = discover(
-            [paths.bundled_plugins_dir(), paths.user_plugins_dir(),
-             *(paths.expand(raw) for raw in cfg.plugin_dirs)]
-        ) if cfg.plugin_dirs else discover()
+        available = configured_plugins(cfg)
     else:
         available = plugins
     if only is not None:
@@ -322,15 +418,20 @@ def _apply(theme: Theme, only=None, dry_run=False, plugins=None, config=None,
             raise ValueError(f"unknown plugin ids: {', '.join(sorted(unknown))}")
     selected = [p for id, p in enabled(available, cfg).items()
                 if (only is None or id in only) and is_detected(p)]
-    state = _state()
+    previous_state = _state()
+    state = deepcopy(previous_state)
     for path in (paths.out_dir(), paths.themes_dir() / theme.slug / "theme.json",
                  paths.hooks_state_path(), paths.journal_path(), paths.backups_dir()):
         _managed(path)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     plans: dict[str, list[_HookPlan]] = {}
     outputs: dict[str, bytes] = {}
+    warnings: dict[str, list[str]] = {}
     differences = []
     owners = {target: id for id, record in state["plugins"].items() for target in record["targets"]}
+    output_owners = {}
+    for id, stored in state["plugins"].items():
+        output_owners.setdefault(Path(stored["output"]).resolve(), set()).add(id)
     # Every render and every path/marker check completes before any persistent write.
     with tempfile.TemporaryDirectory(prefix="hue-render-") as temporary:
         for index, plugin in enumerate(selected):
@@ -339,10 +440,13 @@ def _apply(theme: Theme, only=None, dry_run=False, plugins=None, config=None,
             output = _managed(plugin.output_path)
             if output == paths.out_dir().absolute() or not output.resolve().is_relative_to(paths.out_dir().resolve()):
                 raise PermissionError(f"output must be inside hue out directory: {output}")
-            if any(p.output_path.absolute() == output for p in selected[:index]):
+            canonical = output.resolve()
+            if output_owners.get(canonical, set()) - {plugin.id}:
                 raise ApplyAborted(f"plugins share output: {output}")
+            output_owners.setdefault(canonical, set()).add(plugin.id)
+            plugin_theme = Theme.from_dict(theme_overrides[plugin.id]) if theme_overrides else theme
             try:
-                rendered = render(plugin, theme).encode()
+                rendered = render(plugin, plugin_theme).encode()
             except RenderError as exc:
                 raise ApplyAborted(f"{plugin.id}: {exc}") from exc
             stage = Path(temporary) / str(index)
@@ -354,11 +458,21 @@ def _apply(theme: Theme, only=None, dry_run=False, plugins=None, config=None,
             if stored["output"] != str(output):
                 raise ApplyAborted(f"output changed for {plugin.id}; restore the plugin first")
             stored["reload"] = asdict(plugin.reload)
+            stored["theme_dict"] = plugin_theme.to_dict()
             plans[plugin.id] = []
+            warnings[plugin.id] = []
             for hook in plugin.hooks:
-                plan = _plan_hook(plugin, hook, stored["targets"], timestamp)
+                try:
+                    if hook.mode == "include":
+                        warning = check_requirement(hook, runner or _default_runner)
+                        if warning:
+                            warnings[plugin.id].append(warning)
+                    plan = _plan_hook(plugin, hook, stored["targets"], timestamp)
+                except HookConflict as exc:
+                    raise ApplyAborted(f"{plugin.id}: {plugin.hook_target(hook)}: {exc}") from exc
                 if plan is None:
                     continue
+                warnings[plugin.id].extend(plan.warnings)
                 key = str(plan.target)
                 if key in owners and owners[key] != plugin.id:
                     raise ApplyAborted(f"plugins share hook target: {plan.target}")
@@ -376,8 +490,10 @@ def _apply(theme: Theme, only=None, dry_run=False, plugins=None, config=None,
                     differences.append(_diff(plan.target, plan.before, plan.after))
     results = [PluginResult(
         p.id, "ok", output=p.output_path,
-        message=(p.warning or "replace mode: original target backed up and replaced by a symlink")
-        if any(plan.link for plan in plans[p.id]) else "",
+        message="; ".join(
+            ([p.warning or "replace mode: original target backed up and replaced by a symlink"]
+             if any(plan.link for plan in plans[p.id]) else []) + warnings[p.id]
+        ),
         hooks_added=sum(plan.changed for plan in plans[p.id]),
     ) for p in selected]
     result = ApplyResult(theme.slug, results, "".join(differences), dry_run)
@@ -391,16 +507,31 @@ def _apply(theme: Theme, only=None, dry_run=False, plugins=None, config=None,
     theme_file = paths.themes_dir() / theme.slug / "theme.json"
     if not theme_file.exists():
         save_theme(theme)
+    # The write-ahead record includes every output/target's pre-transaction bytes
+    # and all first-touch restoration metadata, before any app file is changed.
+    snapshots, created_dirs = [], []
+    for plugin in selected:
+        snapshots.append(_snapshot(plugin.output_path, managed=True))
+        for plan in plans[plugin.id]:
+            if not plan.changed:
+                continue
+            snapshots.append(_snapshot(plan.target, follow=not plan.link))
+            missing = _missing_dirs(plan.target.parent)
+            plan.record["created_dirs"].extend(d for d in missing if d not in plan.record["created_dirs"])
+            state["created_dirs"].extend(d for d in missing if d not in state["created_dirs"])
+            created_dirs.extend(missing)
+    _json_write(_pending_path(), {
+        "previous_state": previous_state, "state": state,
+        "files": snapshots, "created_dirs": created_dirs,
+    })
     written, added = [], []
-    for plugin, plugin_result in zip(selected, results):
+    for plugin in selected:
         if _write(_managed(plugin.output_path), outputs[plugin.id]):
             written.append(str(plugin.output_path))
         for plan in plans[plugin.id]:
             if not plan.changed:
                 continue
-            created_dirs = _mkdir(plan.target.parent)
-            plan.record["created_dirs"].extend(created_dirs)
-            state["created_dirs"].extend(d for d in created_dirs if d not in state["created_dirs"])
+            _mkdir(plan.target.parent)
             if plan.link:
                 fd, name = tempfile.mkstemp(prefix=".hue-", dir=plan.target.parent)
                 os.close(fd)
@@ -411,15 +542,16 @@ def _apply(theme: Theme, only=None, dry_run=False, plugins=None, config=None,
                     os.replace(temporary_link, plan.target)
                 finally:
                     temporary_link.unlink(missing_ok=True)
-                warning = plugin.warning or "replace mode: original target backed up and replaced by a symlink"
-                plugin_result.message = warning
             else:
                 _write(plan.target, plan.after, plan.record["permissions"])
             written.append(str(plan.target))
             added.append(str(plan.target))
     _json_write(paths.hooks_state_path(), state)
+    _pending_path().unlink()
     _reload_all(selected, results, runner)
-    _journal(theme, selected, written, added, undo_target)
+    _journal(theme, selected, written, added, undo_target, {
+        id: stored["theme_dict"] for id, stored in state["plugins"].items() if "theme_dict" in stored
+    })
     return result
 
 
@@ -442,31 +574,35 @@ def hook_status(plugin: Plugin) -> dict[str, str]:
 
 
 def _restore_include(target: Path, record: dict) -> None:
-    if not _exists(target):
-        return
     _safe(target)
+    linked = target.resolve() != target
+    target = _safe(target.resolve())
+    if not target.exists():
+        if not record["created"]:
+            backup = _managed(Path(record["backup"]))
+            _write(target, backup.read_bytes(), record["permissions"])
+        return
     data = target.read_bytes()
     span = _block_span(data, record["begin"].encode(), record["end"].encode())
     if span:
-        start, finish = span
-        if record.get("separator") and start > 0 and data[start - 1:start] == b"\n":
-            start -= 1
-        remaining = data[:start] + data[finish:]
-        if record["created"] and not remaining:
+        remaining = _remove_hook_block(data, span, record)
+        if record["created"] and not remaining and not linked:
             target.unlink()
         else:
             _write(target, remaining, record["permissions"])
-    elif record["created"] and not data:
+    elif record["created"] and not data and not linked:
         target.unlink()
 
 
 def restore(plugin_ids: list[str] | None = None, runner: Runner | None = None) -> list[PluginResult]:
     ensure_safe()
+    recovered = _recover_pending()
     state = _state()
     ids = list(state["plugins"]) if plugin_ids is None else list(dict.fromkeys(plugin_ids))
-    unknown = set(ids) - state["plugins"].keys()
+    unknown = set(ids) - state["plugins"].keys() - recovered
     if unknown:
         raise ValueError(f"unknown applied plugin ids: {', '.join(sorted(unknown))}")
+    ids = [id for id in ids if id in state["plugins"]]
     # Validate all paths and include markers before making changes.
     for id in ids:
         stored = state["plugins"][id]
@@ -493,7 +629,9 @@ def restore(plugin_ids: list[str] | None = None, runner: Runner | None = None) -
             else:
                 _write(target, Path(record["backup"]).read_bytes(), record["permissions"])
         output = _managed(Path(stored["output"]))
-        output.unlink(missing_ok=True)
+        if not any(other_id != id and Path(other["output"]).resolve() == output.resolve()
+                   for other_id, other in state["plugins"].items()):
+            output.unlink(missing_ok=True)
         reloads.append(SimpleNamespace(reload=Reload(**stored.get("reload", {}))))
         results.append(PluginResult(id, "ok", output=output))
         del state["plugins"][id]
@@ -517,6 +655,7 @@ def restore(plugin_ids: list[str] | None = None, runner: Runner | None = None) -
 
 def undo(runner: Runner | None = None) -> ApplyResult:
     ensure_safe()
+    _recover_pending()
     entries = journal_entries()
     if len(entries) < 2:
         raise NothingToUndo("no previous theme to apply")
@@ -525,5 +664,19 @@ def undo(runner: Runner | None = None) -> ApplyResult:
     if previous is None:
         raise NothingToUndo("no previous theme to apply")
     entry = entries[previous]
-    return _apply(Theme.from_dict(entry["theme_dict"]), only=entry["plugins"],
-                  runner=runner, undo_target=previous)
+    desired = entry.get("plugin_themes")
+    if desired is None:
+        # Older journals recorded only each apply's selected plugins.
+        desired = {}
+        history = previous
+        while history is not None:
+            old = entries[history]
+            for id in old["plugins"]:
+                desired.setdefault(id, old["theme_dict"])
+            history = old.get("previous", history - 1 if history > 0 else None)
+    introduced = set(_state()["plugins"]) - desired.keys()
+    restored = restore(sorted(introduced), runner=runner) if introduced else []
+    result = _apply(Theme.from_dict(entry["theme_dict"]), only=list(desired),
+                    runner=runner, undo_target=previous, theme_overrides=desired)
+    result.results.extend(restored)
+    return result

@@ -69,8 +69,9 @@ def _list(kind: str) -> None:
         for slug in palette.list_themes():
             print(slug)
         return
-    found = plugins.discover()
-    enabled = config.enabled(found, config.load_config())
+    cfg = config.load_config()
+    found = apply_core.configured_plugins(cfg)
+    enabled = config.enabled(found, cfg)
     if kind == "detected":
         for plugin in plugins.detected(found).values():
             print(plugin.id)
@@ -83,7 +84,7 @@ def _list(kind: str) -> None:
 
 
 def _doctor(test_reload: bool) -> None:
-    for plugin in plugins.discover().values():
+    for plugin in apply_core.configured_plugins(config.load_config()).values():
         print(f"{plugin.id}: detected {'yes' if plugins.is_detected(plugin) else 'no'}")
         for target, status in apply_core.hook_status(plugin).items():
             print(f"  {target}: {status}")

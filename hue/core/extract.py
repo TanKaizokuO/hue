@@ -27,7 +27,8 @@ def _material_seed(image: Image.Image) -> str:
     from materialyoucolor.quantize import QuantizeCelebi
     from materialyoucolor.score.score import Score, ScoreOptions
 
-    pixels = [(*pixel, 255) for pixel in image.getdata()]
+    raw = image.tobytes()  # RGB; getdata() is deprecated in Pillow >= 12
+    pixels = [(raw[i], raw[i + 1], raw[i + 2], 255) for i in range(0, len(raw), 3)]
     populations = QuantizeCelebi(pixels, 128)
     argb = Score.score(populations, ScoreOptions(filter=False))[0]
     return f"#{argb & 0xffffff:06x}"

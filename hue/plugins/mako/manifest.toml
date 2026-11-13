@@ -12,8 +12,13 @@ path = "$XDG_CONFIG_HOME/hue/out/mako.conf"
 [hook]
 target = "$XDG_CONFIG_HOME/mako/config"
 line = "include={output}"
-position = "start"
+position = "before_section"
 create_if_missing = true
+
+[hook.requires]
+command = "mako --version"
+min_version = "1.9"
+message = "mako 1.9 or newer is required for include=; upgrade mako, or add \"mako\" to disabled in ~/.config/hue/config.toml (or use --only) to theme the other apps."
 
 [reload]
 strategy = "command"

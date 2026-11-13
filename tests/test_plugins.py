@@ -54,6 +54,53 @@ mode = "replace"
     assert load_plugin(make_plugin(tmp_path / "empty", extra="")).hooks == []
 
 
+def test_load_hook_placement_rules_and_requirement(tmp_path):
+    extra = HOOK + '''
+position = "before_section"
+refuse_if = ['^import\\s*=']
+[[hook.place]]
+after = '^\\[general\\]$'
+line = "import {output_abs}"
+[[hook.warn_if]]
+pattern = '^\\[colors'
+message = "local colours override hue"
+[hook.requires]
+command = "example --version"
+min_version = "1.9"
+message = "upgrade example"
+'''
+    hook = load_plugin(make_plugin(tmp_path / "rules", extra=extra)).hooks[0]
+    assert hook.position == "before_section"
+    assert hook.refuse_if == [r"^import\s*="]
+    assert hook.place[0].after == r"^\[general\]$"
+    assert hook.place[0].line == "import {output_abs}"
+    assert hook.warn_if[0].message == "local colours override hue"
+    assert hook.requires.command == "example --version"
+    assert hook.requires.min_version == "1.9"
+
+
+@pytest.mark.parametrize("extra", [
+    'refuse_if = ["["]\n',
+    'refuse_if = "import"\n',
+    'place = "invalid"\n',
+    'place = [1]\n',
+    '[[hook.place]]\nafter = "["\nline = "include"\n',
+    '[[hook.place]]\nafter = "ok"\nline = "{unknown}"\n',
+    '[[hook.place]]\nafter = "ok"\nline = 1\n',
+    '[[hook.place]]\nafter = "ok"\nline = "include"\nextra = true\n',
+    'warn_if = {}\n',
+    '[[hook.warn_if]]\npattern = "["\nmessage = "warning"\n',
+    '[[hook.warn_if]]\npattern = "ok"\nmessage = false\n',
+    '[hook.requires]\ncommand = "version"\nmin_version = "latest"\nmessage = "upgrade"\n',
+    '[hook.requires]\ncommand = "version"\nmin_version = 1.9\nmessage = "upgrade"\n',
+    '[hook.requires]\ncommand = ""\nmin_version = "1.9"\nmessage = "upgrade"\n',
+    '[hook.requires]\ncommand = "version"\nmin_version = "1.9"\n',
+])
+def test_invalid_hook_rules_fail_at_manifest_load(tmp_path, extra):
+    with pytest.raises(PluginError):
+        load_plugin(make_plugin(tmp_path / "bad", extra=HOOK + extra))
+
+
 def test_missing_resources_and_invalid_toml(tmp_path):
     root = tmp_path / "plugin"
     root.mkdir()

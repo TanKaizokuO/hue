@@ -3,12 +3,16 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+import shlex
+import sys
+import time
+import tomllib
 
 import pytest
 
 from hue.core import apply as engine, paths
 from hue.core.config import Config
-from hue.core.plugins import Detect, Hook, Plugin, Reload
+from hue.core.plugins import Detect, Hook, HookRequirement, HookWarning, Plugin, Reload, load_plugin
 
 
 @pytest.fixture(autouse=True)
@@ -178,7 +182,7 @@ def test_restore_selected_plugin_only(theme, plugin_factory):
 
 def test_undo_walks_back_and_journals(theme, plugin_factory, monkeypatch):
     plugin = plugin_factory()
-    monkeypatch.setattr(engine, "discover", lambda: {plugin.id: plugin})
+    monkeypatch.setattr(engine, "configured_plugins", lambda cfg: {plugin.id: plugin})
     with pytest.raises(engine.NothingToUndo):
         engine.undo()
     apply_plugin(theme, plugin)
@@ -331,3 +335,310 @@ def test_selected_restore_cleans_shared_created_parents(theme, plugin_factory, f
     assert (shared / "second").exists()
     engine.restore(["second"])
     assert not (fake_home / "new").exists()
+
+
+@pytest.mark.parametrize("operation", ["apply", "restore", "restore_selected", "undo"])
+@pytest.mark.parametrize("reapply", [False, True])
+def test_failed_state_save_recovers_transaction(theme, plugin_factory, fake_home, monkeypatch,
+                                               operation, reapply):
+    target = fake_home / "config"
+    target.write_bytes(b"original")
+    created = fake_home / "new" / "config"
+    plugin = plugin_factory(hooks=[
+        Hook(str(target), "include {output}"),
+        Hook(str(created), "include {output}"),
+    ])
+    monkeypatch.setattr(engine, "configured_plugins", lambda cfg: {plugin.id: plugin})
+    if reapply:
+        apply_plugin(theme, plugin)
+    else:
+        plugin.output_path.parent.mkdir(parents=True)
+        plugin.output_path.write_bytes(b"previous output")
+    before = (target.read_bytes(), plugin.output_path.read_bytes())
+    old_state = engine._state()
+    save = engine._json_write
+
+    def fail_state_save(path, value):
+        if path == paths.hooks_state_path():
+            raise OSError("injected hooks state failure")
+        save(path, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, "_json_write", fail_state_save)
+        changed = replace(theme, name="Interrupted", colors={**theme.colors, "background": "#123456"})
+        with pytest.raises(OSError, match="injected"):
+            apply_plugin(changed, plugin)
+    assert b">>> hue >>>" in target.read_bytes()
+    if operation == "apply":
+        apply_plugin(theme, plugin)
+        engine.restore()
+        assert target.read_bytes() == b"original"
+        assert not created.exists()
+    elif operation.startswith("restore"):
+        engine.restore([plugin.id] if operation == "restore_selected" else None)
+        assert target.read_bytes() == b"original"
+        assert not created.exists()
+        if not reapply:
+            assert plugin.output_path.read_bytes() == b"previous output"
+    else:
+        with pytest.raises(engine.NothingToUndo):
+            engine.undo()
+        assert (target.read_bytes(), plugin.output_path.read_bytes()) == before
+        assert engine._state() == old_state
+        assert created.exists() == reapply
+    assert not paths.hooks_state_path().with_name("hooks.pending.json").exists()
+
+
+@pytest.mark.parametrize("alias", [False, True])
+def test_output_ownership_includes_persisted_plugins(theme, plugin_factory, alias):
+    first, second = plugin_factory("first"), plugin_factory("second")
+    apply_plugin(theme, first)
+    output = first.output_path
+    if alias:
+        link = output.parent / "alias"
+        link.symlink_to(output.parent, target_is_directory=True)
+        output = link / output.name
+    second.output = str(output)
+    original = first.output_path.read_bytes()
+    with pytest.raises(engine.ApplyAborted, match="share output"):
+        apply_plugin(replace(theme, colors={**theme.colors, "background": "#123456"}), second)
+    assert first.output_path.read_bytes() == original
+    assert not second.hook_target(second.hooks[0]).exists()
+    # Historical state may already contain shared outputs; a selected restore
+    # must not break the plugin that remains applied.
+    state = engine._state()
+    state["plugins"][second.id] = {"targets": {}, "output": str(output)}
+    engine._json_write(paths.hooks_state_path(), state)
+    engine.restore([first.id])
+    assert output.read_bytes() == original
+    engine.restore([second.id])
+    assert not output.exists()
+
+
+def test_restore_preserves_user_newline_before_markers(theme, plugin_factory, fake_home):
+    target = fake_home / "config"
+    target.write_bytes(b"original")
+    plugin = plugin_factory(hooks=[Hook(str(target), "include {output}")])
+    apply_plugin(theme, plugin)
+    target.write_bytes(target.read_bytes().replace(b"# >>> hue >>>", b"user setting\n# >>> hue >>>"))
+    apply_plugin(theme, plugin)
+    engine.restore()
+    assert target.read_bytes() == b"original\nuser setting\n"
+
+
+@pytest.mark.parametrize("created", [False, True])
+def test_restore_follows_new_include_symlink(theme, plugin_factory, fake_home, created):
+    target = fake_home / "config"
+    if not created:
+        target.write_bytes(b"original")
+    plugin = plugin_factory(hooks=[Hook(str(target), "include {output}")])
+    apply_plugin(theme, plugin)
+    referent = fake_home / "referent"
+    referent.write_bytes(target.read_bytes())
+    target.unlink()
+    target.symlink_to("referent")
+    engine.restore()
+    assert target.is_symlink() and target.readlink() == Path("referent")
+    assert referent.read_bytes() == (b"" if created else b"original")
+
+
+@pytest.mark.parametrize("created", [False, True])
+@pytest.mark.parametrize("mode", ["include", "replace"])
+def test_restore_recovers_deleted_target(theme, plugin_factory, fake_home, created, mode):
+    target = fake_home / "config"
+    if not created:
+        target.write_bytes(b"original")
+        target.chmod(0o640)
+    plugin = plugin_factory(hooks=[Hook(str(target), "include {output}", mode=mode)])
+    apply_plugin(theme, plugin)
+    target.unlink()
+    engine.restore()
+    if created:
+        assert not target.exists()
+    else:
+        assert target.read_bytes() == b"original"
+        assert target.stat().st_mode & 0o777 == 0o640
+    assert engine._state()["plugins"] == {}
+
+
+def test_undo_restores_each_plugins_previous_state(theme, plugin_factory, monkeypatch):
+    first, second, third = (plugin_factory(id) for id in ("first", "second", "third"))
+    plugins = {p.id: p for p in (first, second, third)}
+    monkeypatch.setattr(engine, "configured_plugins", lambda cfg: plugins)
+    second_theme = replace(theme, name="Second", colors={**theme.colors, "background": "#123456"})
+    third_theme = replace(theme, name="Third", colors={**theme.colors, "background": "#abcdef"})
+    engine.apply(theme, plugins=plugins, config=Config(), only=[first.id])
+    engine.apply(second_theme, plugins=plugins, config=Config(), only=[second.id])
+    engine.apply(third_theme, plugins=plugins, config=Config())
+    result = engine.undo()
+    assert result.theme == second_theme.slug
+    assert first.output_path.read_text() == theme.colors["background"] + "\n"
+    assert second.output_path.read_text() == "#123456\n"
+    assert not third.output_path.exists()
+    assert not third.hook_target(third.hooks[0]).exists()
+    engine.undo()
+    assert first.output_path.read_text() == theme.colors["background"] + "\n"
+    assert not second.output_path.exists()
+    assert set(engine._state()["plugins"]) == {first.id}
+    assert len(engine.journal_entries()) == 5
+
+
+def test_reload_timeout_kills_own_descendants(tmp_path, monkeypatch):
+    child = tmp_path / "child.py"
+    ready, sentinel = tmp_path / "ready", tmp_path / "sentinel"
+    child.write_text(
+        "from pathlib import Path\nimport time\n"
+        f"Path({str(ready)!r}).touch()\ntime.sleep(0.6)\n"
+        f"Path({str(sentinel)!r}).touch()\n"
+    )
+    script = tmp_path / "reload.sh"
+    script.write_text(f"#!/bin/sh\n{shlex.quote(sys.executable)} {shlex.quote(str(child))} &\nwait\n")
+    script.chmod(0o700)
+    popen = engine.subprocess.Popen
+    spawned = []
+
+    def spawn(*args, **kwargs):
+        process = popen(*args, **kwargs)
+        spawned.append(process)
+        return process
+
+    monkeypatch.setattr(engine.subprocess, "Popen", spawn)
+    assert engine._default_runner(shlex.quote(str(script)), 0.3) == (124, "timeout")
+    assert ready.exists()
+    assert spawned[0].poll() is not None
+    time.sleep(0.7)
+    assert not sentinel.exists()
+
+
+@pytest.mark.parametrize("original", [
+    b"[general]",
+    b"[general]\nlive_config_reload = true\n",
+    b"# caf\xc3\xa9\r\n[general] # settings\r\nlive_config_reload = true\r\n",
+    b"[window]\nopacity = 0.9\n[general]\nlive_config_reload = true\n",
+])
+def test_alacritty_general_hook_apply_restore_is_byte_exact(theme, plugin_factory, fake_home, original):
+    target = fake_home / "alacritty.toml"
+    target.write_bytes(original)
+    bundled = load_plugin(paths.bundled_plugins_dir() / "alacritty")
+    plugin = plugin_factory(hooks=[replace(bundled.hooks[0], target=str(target))])
+    apply_plugin(theme, plugin)
+    assert tomllib.loads(target.read_text())["general"]["import"] == [paths.contract(plugin.output_path)]
+    applied = target.read_bytes()
+    assert apply_plugin(theme, plugin, dry_run=True).diff == ""
+    assert apply_plugin(theme, plugin).diff == ""
+    assert target.read_bytes() == applied
+    engine.restore()
+    assert target.read_bytes() == original
+
+
+@pytest.mark.parametrize("original", [
+    b"background-color=#112233\n[app-name=test]\ntext-color=#ffffff\n",
+    b"background-color=#112233",
+    b"# raw=\xff\r\nbackground-color=#112233\r\n  [app-name=test]\r\n",
+])
+def test_before_section_hook_apply_restore_is_byte_exact(theme, plugin_factory, fake_home, original):
+    target = fake_home / "mako.conf"
+    target.write_bytes(original)
+    hook = Hook(str(target), "include={output_abs}", position="before_section")
+    plugin = plugin_factory(hooks=[hook])
+    apply_plugin(theme, plugin)
+    applied = target.read_bytes()
+    if b"[app-name" in original:
+        assert applied.index(b"include=") < applied.index(b"[app-name")
+    assert apply_plugin(theme, plugin).diff == ""
+    assert target.read_bytes() == applied
+    engine.restore()
+    assert target.read_bytes() == original
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_hook_conflict_aborts_all_plugins_before_writes(theme, plugin_factory, fake_home, dry_run):
+    target = fake_home / "alacritty.toml"
+    target.write_bytes(b'[general]\nimport = ["user.toml"]\n')
+    bundled = load_plugin(paths.bundled_plugins_dir() / "alacritty")
+    good = plugin_factory("good")
+    conflict = plugin_factory("conflict", hooks=[replace(bundled.hooks[0], target=str(target))])
+    before = {p: p.read_bytes() for p in fake_home.rglob("*") if p.is_file()}
+    before_paths = set(fake_home.rglob("*"))
+    with pytest.raises(engine.ApplyAborted, match=r"conflict: .*alacritty\.toml: .*conflict"):
+        engine.apply(theme, plugins={p.id: p for p in (good, conflict)}, config=Config(), dry_run=dry_run)
+    assert {p: p.read_bytes() for p in fake_home.rglob("*") if p.is_file()} == before
+    assert set(fake_home.rglob("*")) == before_paths
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_old_hook_requirement_aborts_before_writes(theme, plugin_factory, fake_home, dry_run):
+    target = fake_home / "mako.conf"
+    target.write_bytes(b"background-color=#112233")
+    hook = Hook(str(target), "include={output_abs}",
+                requires=HookRequirement("mako --version", "1.9", "mako 1.9 or newer is required"))
+    plugin = plugin_factory(hooks=[hook])
+    good = plugin_factory("good")
+    calls = []
+
+    def runner(command, timeout):
+        calls.append((command, timeout))
+        return 0, "mako version 1.8.0"
+
+    before = {p: p.read_bytes() for p in fake_home.rglob("*") if p.is_file()}
+    before_paths = set(fake_home.rglob("*"))
+    with pytest.raises(engine.ApplyAborted, match=r"test: .*mako\.conf: mako 1\.9 or newer"):
+        engine.apply(theme, plugins={p.id: p for p in (good, plugin)}, config=Config(),
+                     dry_run=dry_run, runner=runner)
+    assert calls == [("mako --version", 5.0)]
+    assert {p: p.read_bytes() for p in fake_home.rglob("*") if p.is_file()} == before
+    assert set(fake_home.rglob("*")) == before_paths
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_hook_warnings_survive_preflight_and_reload(theme, plugin_factory, fake_home, dry_run):
+    target = fake_home / "config"
+    target.write_bytes(b"user setting\n")
+    replacement = fake_home / "replace.conf"
+    replacement.write_bytes(b"original")
+    hook = Hook(str(target), "include {output}",
+                requires=HookRequirement("app --version", "1.9", "upgrade app for include support"),
+                warn_if=[HookWarning(r"^user setting$", "user setting overrides hue")])
+    plugin = plugin_factory(hooks=[hook, Hook(str(replacement), "", mode="replace")])
+    calls = []
+
+    def runner(command, timeout):
+        calls.append((command, timeout))
+        return 127, "not found"
+
+    result = apply_plugin(theme, plugin, dry_run=dry_run, runner=runner)
+    assert calls == [("app --version", 5.0)]
+    assert "could not verify hook requirement" in result.results[0].message
+    assert "upgrade app for include support" in result.results[0].message
+    assert "user setting overrides hue" in result.results[0].message
+    assert "replace mode" in result.results[0].message
+    if dry_run:
+        assert target.read_bytes() == b"user setting\n"
+        assert replacement.read_bytes() == b"original"
+        assert not paths.hue_state_dir().exists()
+    else:
+        engine.restore()
+        assert target.read_bytes() == b"user setting\n"
+        assert replacement.read_bytes() == b"original"
+
+
+def test_reapply_relocates_existing_hook_and_remains_idempotent(theme, plugin_factory, fake_home):
+    target = fake_home / "alacritty.toml"
+    original = b"# original without newline"
+    target.write_bytes(original)
+    bundled = load_plugin(paths.bundled_plugins_dir() / "alacritty")
+    hook = replace(bundled.hooks[0], target=str(target), position="end")
+    plugin = plugin_factory(hooks=[hook])
+    apply_plugin(theme, plugin)
+    target.write_bytes(target.read_bytes() + b"\n[general]\nlive_config_reload = true\n")
+    apply_plugin(theme, plugin)
+    applied = target.read_bytes()
+    assert applied.index(b"[general]") < applied.index(b"# >>> hue >>>")
+    assert b"\nimport = [" in applied and b"general.import" not in applied
+    assert tomllib.loads(applied.decode())["general"]["import"] == [paths.contract(plugin.output_path)]
+    assert apply_plugin(theme, plugin, dry_run=True).diff == ""
+    assert apply_plugin(theme, plugin).diff == ""
+    assert target.read_bytes() == applied
+    assert applied.count(b"# >>> hue >>>") == 1
+    engine.restore()
+    assert target.read_bytes() == original + b"\n[general]\nlive_config_reload = true\n"

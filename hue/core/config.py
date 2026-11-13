@@ -39,6 +39,7 @@ def load_config() -> Config:
 
 def save_config(cfg: Config) -> None:
     path = paths.config_file()
+    paths.ensure_writable_under_home(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = []
     for key in ("disabled", "wallpaper_dirs", "plugin_dirs"):

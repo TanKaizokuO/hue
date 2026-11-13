@@ -3,7 +3,7 @@ import pytest
 from PIL import Image
 
 from hue import cli
-from hue.core import apply, palette, paths
+from hue.core import apply, config, palette, paths
 
 
 @pytest.fixture
@@ -108,6 +108,22 @@ def test_list_undo_and_doctor(theme, user_plugin, capsys, monkeypatch, allow_mut
         pytest.fail("doctor reloaded without --reload")
 
     monkeypatch.setattr(apply, "reload_plugin", forbidden_reload)
+    assert cli.main(["doctor"]) == 0
+    output = capsys.readouterr().out
+    assert "testapp: detected yes" in output
+    assert str(user_plugin) in output
+
+
+def test_configured_plugin_directory(user_plugin, fake_home, capsys):
+    directory = fake_home / "extra-plugins"
+    directory.mkdir()
+    (paths.user_plugins_dir() / "testapp").rename(directory / "testapp")
+    config.save_config(config.Config(plugin_dirs=["~/extra-plugins"]))
+
+    assert cli.main(["list", "plugins"]) == 0
+    assert "testapp\t1\tTest App\tyes\tyes" in capsys.readouterr().out
+    assert cli.main(["list", "detected"]) == 0
+    assert "testapp" in capsys.readouterr().out.splitlines()
     assert cli.main(["doctor"]) == 0
     output = capsys.readouterr().out
     assert "testapp: detected yes" in output

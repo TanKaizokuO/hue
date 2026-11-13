@@ -12,8 +12,12 @@ path = "$XDG_CONFIG_HOME/hue/out/foot.ini"
 [hook]
 target = "$XDG_CONFIG_HOME/foot/foot.ini"
 line = "include={output}"
-position = "start"
+position = "before_section"
 create_if_missing = true
+
+[[hook.warn_if]]
+pattern = '^[ \t]*\[[ \t]*colors(?:-dark|-light)?[ \t]*\]'
+message = "your [colors] section overrides hue's colours"
 
 [reload]
 strategy = "none"

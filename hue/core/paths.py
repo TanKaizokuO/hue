@@ -10,6 +10,10 @@ from pathlib import Path
 _VAR = re.compile(r"\$(\w+)|\$\{(\w+)\}")
 
 
+class UnsafePathError(ValueError):
+    """A write destination resolves outside the user's home directory."""
+
+
 def home() -> Path:
     return Path(os.environ.get("HOME") or os.path.expanduser("~"))
 
@@ -116,6 +120,24 @@ def is_under_home(path: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def ensure_writable_under_home(path: Path) -> Path:
+    """Resolve a write destination and reject paths outside the resolved home."""
+    resolved = Path(path).resolve(strict=False)
+    ancestor = resolved
+    while True:
+        try:
+            existing = ancestor.resolve(strict=True)
+            break
+        except FileNotFoundError:
+            ancestor = ancestor.parent
+    resolved = existing / resolved.relative_to(ancestor)
+    try:
+        resolved.relative_to(home().resolve(strict=True))
+    except ValueError:
+        raise UnsafePathError(f"Write destination is outside $HOME: {path}") from None
+    return resolved
 
 
 def is_hue_owned(path: Path) -> bool:

@@ -6,7 +6,7 @@ pkgdesc='Apply wallpaper-derived colour themes to Linux applications (developmen
 arch=('any')
 url='https://github.com/TanKaizokuO/hue'
 license=('GPL-3.0-or-later')
-depends=('python' 'python-jinja2' 'python-pillow' 'python-gobject' 'gtk4' 'libadwaita')
+depends=('python' 'python-jinja' 'python-pillow' 'python-gobject' 'gtk4' 'libadwaita')
 optdepends=('python-materialyoucolor: Material colour extraction')
 makedepends=('git' 'python-build' 'python-installer' 'python-setuptools' 'python-wheel')
 provides=('hue-theme')
@@ -16,7 +16,11 @@ sha256sums=('SKIP')
 
 pkgver() {
   cd hue
-  git describe --long --tags --match 'v[0-9]*' --always | sed 's/^v//; s/-/.r/; s/-/./g'
+  if git describe --tags --match 'v[0-9]*' >/dev/null 2>&1; then
+    git describe --long --tags --match 'v[0-9]*' | sed 's/^v//; s/-/.r/; s/-/./g'
+  else
+    printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+  fi
 }
 
 build() {

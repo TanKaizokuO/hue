@@ -9,7 +9,7 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Adw, Gio, GLib, Gtk
 
-from hue.core import apply, config, extract, palette, paths, plugins
+from hue.core import apply, config, extract, palette
 from .pages import HomePage, EditorPage, SettingsWindow, ApplyWindow
 
 
@@ -64,9 +64,7 @@ class HueApplication(Adw.Application):
         threading.Thread(target=run, daemon=True).start()
 
     def available_plugins(self):
-        dirs = [paths.bundled_plugins_dir(), paths.user_plugins_dir()]
-        dirs.extend(paths.expand(p) for p in self.config.plugin_dirs)
-        return plugins.discover(dirs)
+        return apply.configured_plugins(self.config)
 
     def generate(self, image, mode='dark', vibrancy='material', name=None):
         self.generation += 1

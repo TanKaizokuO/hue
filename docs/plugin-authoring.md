@@ -81,11 +81,15 @@ Use a single `[hook]` table, multiple `[[hook]]` tables for multiple targets sha
 | --- | --- |
 | `target` | App config path to hook or replace. |
 | `line` | Config line inserted in include mode. `{output}` is the output path contracted to `~` when under home; `{output_abs}` is the expanded absolute output path. |
-| `position` | `end` (default) or `start` of the target. |
+| `position` | `end` (default), `start`, or `before_section` (before the first line beginning with optional whitespace and `[`, otherwise at EOF). |
 | `create_if_missing` | Create a missing target when true (default); otherwise leave it alone. |
 | `mode` | `include` (default) or `replace`. |
 | `comment` | Marker comment prefix, default `#`. |
 | `comment_end` | Optional marker comment suffix, default empty; useful for block-comment syntaxes. |
+| `place` | Optional ordered array of `{after, line}` rules; first matching regex inserts its line immediately after the matched header's line, overriding `position` and `line`. |
+| `refuse_if` | Optional array of regexes; any match refuses apply before files are written. |
+| `warn_if` | Optional array of `{pattern, message}` rules; matching messages appear in the apply result. |
+| `requires` | Optional `{command, min_version, message}` table; a known older version refuses apply with `message`. |
 
 For example, `comment = "/*"` and `comment_end = "*/"` produce `/* >>> hue >>> */` and `/* <<< hue <<< */`. For multiple hook targets:
 
@@ -101,6 +105,35 @@ position = "start"
 ```
 
 **Replace mode is destructive without recovery:** hue backs up the original target before replacing it with a symlink to the managed output. Declare a clear top-level `warning` so the UI can warn users. Prefer include mode whenever the app supports it. Restore removes hue's changes and restores the backup.
+
+#### Conditional placement and compatibility
+
+Regexes use Python multiline syntax against target text **outside hue marker blocks**; invalid regexes fail manifest loading. Placement-rule lines accept the same placeholders as `hook.line`. `before_section` keeps includes in an INI main/global section after existing global options:
+
+```toml
+[hook]
+target = "$XDG_CONFIG_HOME/example/config"
+line = "include={output}"
+position = "before_section"
+refuse_if = ['^[ \t]*include[ \t]*=']
+
+[[hook.place]]
+after = '^[ \t]*\[general\][ \t]*$'
+line = "include={output_abs}"
+
+[[hook.warn_if]]
+pattern = '^[ \t]*\[colors\]'
+message = "your [colors] section overrides hue's colours"
+
+[hook.requires]
+command = "example --version"
+min_version = "1.9"
+message = "example 1.9 or newer is required for includes."
+```
+
+Requirements run during preflight, including dry-run, with a five-second timeout. The minimum is a dotted numeric version; reported versions are compared numerically (`1.10` is newer than `1.9`). A missing/failed command or unparseable version permits apply but emits a warning. A detected older version aborts before any config or generated output is written.
+
+Bundled Alacritty inserts `import` directly after an existing `[general]` header, otherwise prepends `general.import`; existing user imports are conflicts. Foot and mako includes follow global settings before the first section. Foot's local `[colors]`, `[colors-dark]` and `[colors-light]` sections, and Alacritty's local `[colors...]` tables, still override imported colours and produce warnings. Mako includes require mako 1.9 or newer.
 
 ### `[reload]`
 

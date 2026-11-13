@@ -1,7 +1,6 @@
 id = "alacritty"
 name = "Alacritty"
 tier = 1
-warning = "The import conflicts if your config already has a [general] table with import."
 
 [detect]
 binaries = ["alacritty"]
@@ -15,6 +14,18 @@ target = "$XDG_CONFIG_HOME/alacritty/alacritty.toml"
 line = 'general.import = ["{output}"]'
 position = "start"
 create_if_missing = true
+refuse_if = [
+  '''\A(?:(?!^[ \t]*\[)[^\n]*\n)*[ \t]*(?:(?:general|"general"|'general')[ \t]*\.[ \t]*)?(?:import|"import"|'import')[ \t]*=''',
+  '''^[ \t]*\[[ \t]*(?:general|"general"|'general')[ \t]*\][^\n]*\n(?:(?!^[ \t]*\[)[^\n]*\n)*[ \t]*(?:import|"import"|'import')[ \t]*=''',
+]
+
+[[hook.place]]
+after = '''^[ \t]*\[[ \t]*(?:general|"general"|'general')[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$'''
+line = 'import = ["{output}"]'
+
+[[hook.warn_if]]
+pattern = '^[ \t]*\[[ \t]*colors(?:\.|[ \t]*\])'
+message = "your [colors] section overrides hue's colours"
 
 [reload]
 strategy = "none"

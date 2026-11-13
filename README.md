@@ -4,7 +4,7 @@ hue turns a wallpaper into a colour theme and applies it to supported Linux apps
 
 Aether, pywal16, wallust, matugen and Gradience inspired this project. [Aether](https://github.com/bjarneo/aether) offers a GUI; pywal16, wallust and matugen generate palettes and templates; Gradience focused on libadwaita. hue focuses on the application layer across desktops, with detection, safe hooks, reloads and undo.
 
-> Demo GIF: coming with the v0.1 release.
+![hue: pick a wallpaper, review the generated palette and contrast, apply it to detected apps](docs/demo.gif)
 
 ## Install
 
@@ -16,7 +16,7 @@ Aether, pywal16, wallust, matugen and Gradience inspired this project. [Aether](
   pipx install hue-theme
   ```
 
-  The GUI also needs system PyGObject, GTK4 and libadwaita. Install those with your distribution's package manager, then make system packages available to pipx:
+  The GUI also needs system PyGObject (with its Cairo bindings), GTK ≥ 4.10 and libadwaita ≥ 1.4 (Ubuntu 24.04 / Mint 22, Debian 13, Fedora 39, current Arch). Debian 12 ships older GTK/libadwaita; the CLI works there, the GUI does not. Install those with your distribution's package manager, then make system packages available to pipx:
 
   ```sh
   pipx install --system-site-packages hue-theme
@@ -63,13 +63,13 @@ hue doctor
 | App | Reload behaviour |
 | --- | --- |
 | kitty | SIGUSR1; running windows recolour live |
-| Alacritty | `live_config_reload` reloads the config |
-| foot | New windows pick up the colours |
+| Alacritty | `live_config_reload` reloads the config; colours set in your own `[colors]` table still win (hue warns) |
+| foot | New windows pick up the colours; a `[colors]` section in your `foot.ini` still wins (hue warns) |
 | GTK 3 and GTK 4 | Restart apps; libadwaita supports accent and surfaces only, not full restyling |
 | Waybar | SIGUSR2 reloads CSS, with restart fallback |
 | Sway | `swaymsg reload` |
 | Hyprland | `hyprctl reload` |
-| mako | `makoctl reload` |
+| mako | `makoctl reload`; needs mako ≥ 1.9 for `include=` (Ubuntu 24.04 / Mint 22 ship 1.8, so hue refuses there) |
 
 ## Safety and recovery
 

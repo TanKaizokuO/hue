@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import re
 import shutil
 
 try:
@@ -24,6 +25,26 @@ class Detect:
 
 
 @dataclass
+class HookPlace:
+    after: str
+    line: str
+
+
+@dataclass
+class HookWarning:
+    pattern: str
+    message: str
+
+
+@dataclass
+class HookRequirement:
+    command: str
+    min_version: str
+    message: str
+
+
+
+@dataclass
 class Hook:
     target: str
     line: str
@@ -32,6 +53,10 @@ class Hook:
     mode: str = "include"
     comment: str = "#"
     comment_end: str = ""
+    place: list[HookPlace] = field(default_factory=list)
+    refuse_if: list[str] = field(default_factory=list)
+    warn_if: list[HookWarning] = field(default_factory=list)
+    requires: HookRequirement | None = None
 
 
 @dataclass
@@ -97,6 +122,18 @@ def _strings(value, name: str) -> list[str]:
     return value
 
 
+def _regex(value, name: str) -> str:
+    pattern = _string(value, name)
+    re.compile(pattern, re.MULTILINE)
+    return pattern
+
+
+def _rules(value, cls, name: str) -> list:
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        raise ValueError(f"{name} must be an array of tables")
+    return [cls(**item) for item in value]
+
+
 def load_plugin(directory) -> Plugin:
     root = Path(directory)
     try:
@@ -123,10 +160,23 @@ def load_plugin(directory) -> Plugin:
             raise ValueError("hook must be a table or array of tables")
         hooks = []
         for item in hook_data:
+            if not isinstance(item, dict):
+                raise ValueError("hook must contain tables")
             hook = Hook(**item)
+            hook.place = _rules(hook.place, HookPlace, "hook.place")
+            hook.warn_if = _rules(hook.warn_if, HookWarning, "hook.warn_if")
+            if hook.requires is not None:
+                if not isinstance(hook.requires, dict):
+                    raise ValueError("hook.requires must be a table")
+                hook.requires = HookRequirement(**hook.requires)
+                _string(hook.requires.command, "hook.requires.command")
+                _string(hook.requires.message, "hook.requires.message")
+                version = _string(hook.requires.min_version, "hook.requires.min_version")
+                if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version):
+                    raise ValueError("hook.requires.min_version must be a dotted numeric version")
             _string(hook.target, "hook.target")
             _string(hook.line, "hook.line")
-            if hook.position not in ("start", "end"):
+            if hook.position not in ("start", "end", "before_section"):
                 raise ValueError("invalid hook.position")
             if hook.mode not in ("include", "replace"):
                 raise ValueError("invalid hook.mode")
@@ -136,6 +186,15 @@ def load_plugin(directory) -> Plugin:
                 raise ValueError("hook comments must be strings")
             # Fail malformed placeholders at load time rather than during an apply.
             hook.line.format(output="output", output_abs="output_abs")
+            for rule in hook.place:
+                _regex(rule.after, "hook.place.after")
+                _string(rule.line, "hook.place.line")
+                rule.line.format(output="output", output_abs="output_abs")
+            for pattern in _strings(hook.refuse_if, "hook.refuse_if"):
+                _regex(pattern, "hook.refuse_if")
+            for rule in hook.warn_if:
+                _regex(rule.pattern, "hook.warn_if.pattern")
+                _string(rule.message, "hook.warn_if.message")
             hooks.append(hook)
         reload = Reload(**data.get("reload", {}))
         if reload.strategy not in ("signal", "command", "restart", "none"):
@@ -148,7 +207,7 @@ def load_plugin(directory) -> Plugin:
             raise ValueError("reload.timeout must be a positive number")
         warning = _string(data.get("warning"), "warning", optional=True)
         return Plugin(ident, name, tier, root, detect, output, hooks, reload, warning)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, re.error) as exc:
         raise PluginError(f"{root}: {exc}") from exc
 
 

@@ -141,6 +141,7 @@ def enforce_contrast(theme: Theme) -> Theme:
 def save_theme(theme: Theme) -> str:
     validate(theme)
     directory = paths.themes_dir() / theme.slug
+    paths.ensure_writable_under_home(directory / "theme.json")
     directory.mkdir(parents=True, exist_ok=True)
     temp_name = None
     try:
