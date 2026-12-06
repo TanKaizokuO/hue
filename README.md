@@ -1,5 +1,7 @@
 # hue
 
+[![CI](https://github.com/TanKaizokuO/hue/actions/workflows/ci.yml/badge.svg)](https://github.com/TanKaizokuO/hue/actions/workflows/ci.yml)
+
 hue turns a wallpaper into a colour theme and applies it to supported Linux apps: **detect → hook → reload → undo**. It combines a CLI with a GTK4/libadwaita GUI, keeping generated colours and changes to your existing configuration manageable and reversible.
 
 Aether, pywal16, wallust, matugen and Gradience inspired this project. [Aether](https://github.com/bjarneo/aether) offers a GUI; pywal16, wallust and matugen generate palettes and templates; Gradience focused on libadwaita. hue focuses on the application layer across desktops, with detection, safe hooks, reloads and undo.
