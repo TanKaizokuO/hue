@@ -8,21 +8,17 @@ Aether, pywal16, wallust, matugen and Gradience inspired this project. [Aether](
 
 ## Install
 
-- **Debian, Ubuntu and Linux Mint:** download the `.deb` from the project's GitHub releases and install it with `sudo apt install ./hue-theme_<version>_all.deb` (use the downloaded filename).
-- **Arch Linux:** install the AUR package `hue-theme`, or `hue-theme-git` for the development version, using your preferred AUR helper.
-- **pipx:**
+hue is not yet published as a `.deb` release, an AUR package or a PyPI package. Install it from a checkout:
 
-  ```sh
-  pipx install hue-theme
-  ```
+```sh
+git clone https://github.com/TanKaizokuO/hue.git
+cd hue
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install .
+. .venv/bin/activate   # puts the `hue` and `hue-gui` commands on your PATH
+```
 
-  The GUI also needs system PyGObject (with its Cairo bindings), GTK ≥ 4.10 and libadwaita ≥ 1.4 (Ubuntu 24.04 / Mint 22, Debian 13, Fedora 39, current Arch). Debian 12 ships older GTK/libadwaita; the CLI works there, the GUI does not. Install those with your distribution's package manager, then make system packages available to pipx:
-
-  ```sh
-  pipx install --system-site-packages hue-theme
-  ```
-
-  For an existing pipx installation, reinstall it with that option.
+The GUI also needs system PyGObject (with its Cairo bindings), GTK ≥ 4.10 and libadwaita ≥ 1.4 (Ubuntu 24.04 / Mint 22, Debian 13, Fedora 39, current Arch). Debian 12 ships older GTK/libadwaita; the CLI works there, the GUI does not. Install those with your distribution's package manager before creating the virtual environment; `--system-site-packages` lets it see them.
 
 ## Quick start
 
